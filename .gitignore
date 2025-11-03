@@ -1,0 +1,12 @@
+CMakeFiles/
+CMakeCache.txt
+Makefile
+cmake_install.cmake
+code
+build/
+accounts.log
+books.log
+out_*.txt
+dbg*.txt
+
+
