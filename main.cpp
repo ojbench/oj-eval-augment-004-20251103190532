@@ -33,6 +33,7 @@ struct Store {
     vector<Session> stack; // login sessions
     string log_path = "accounts.log";
     string book_log_path = "books.log";
+    vector<long long> finance; // positive for income, negative for expenditure
 
     int current_priv() const {
         if(stack.empty()) return 0;
@@ -71,9 +72,9 @@ struct Store {
                     vector<string> parts; string cur; for(char c: rest){ if(c=='\t'){ parts.push_back(cur); cur.clear(); } else cur.push_back(c);} parts.push_back(cur);
                     if(parts.size()>=5){ string isbn=parts[0]; Book &b=books[isbn]; b.isbn=isbn; b.name=parts[1]; b.author=parts[2]; b.keyword=parts[3]; b.price_cents=stoll(parts[4]); }
                 } else if(op=="BSTOCK"){
-                    string isbn; long long q; fbin >> isbn >> q; Book &b=books[isbn]; b.isbn=isbn; b.stock += q;
+                    string isbn; long long q, cost; fbin >> isbn >> q >> cost; Book &b=books[isbn]; b.isbn=isbn; b.stock += q; finance.push_back(-cost);
                 } else if(op=="BBUY"){
-                    string isbn; long long q; fbin >> isbn >> q; Book &b=books[isbn]; b.isbn=isbn; b.stock -= q;
+                    string isbn; long long q, price; fbin >> isbn >> q >> price; Book &b=books[isbn]; b.isbn=isbn; b.stock -= q; finance.push_back(price * q);
                 }
             }
         }
@@ -82,8 +83,8 @@ struct Store {
     void blog_new(const string &isbn){ ofstream f(book_log_path, ios::app); f << "BNEW "<<isbn<<"\n"; }
     void blog_chg(const string &oldi, const string &newi){ ofstream f(book_log_path, ios::app); f << "BCHG "<<oldi<<' '<<newi<<"\n"; }
     void blog_set(const Book &b){ ofstream f(book_log_path, ios::app); f << "BSET "<<b.isbn<<'\t'<<b.name<<'\t'<<b.author<<'\t'<<b.keyword<<'\t'<<b.price_cents<<"\n"; }
-    void blog_stock(const string &isbn, long long q){ ofstream f(book_log_path, ios::app); f << "BSTOCK "<<isbn<<' '<<q<<"\n"; }
-    void blog_buy(const string &isbn, long long q){ ofstream f(book_log_path, ios::app); f << "BBUY "<<isbn<<' '<<q<<"\n"; }
+    void blog_stock(const string &isbn, long long q, long long cost_cents){ ofstream f(book_log_path, ios::app); f << "BSTOCK "<<isbn<<' '<<q<<' '<<cost_cents<<"\n"; }
+    void blog_buy(const string &isbn, long long q, long long price_cents){ ofstream f(book_log_path, ios::app); f << "BBUY "<<isbn<<' '<<q<<' '<<price_cents<<"\n"; }
 
     void log_add(const Account &a){ ofstream f(log_path, ios::app); f << "ADD "<<a.uid<<' '<<a.pwd<<' '<<a.priv<<' '<<a.name<<"\n"; }
     void log_pwd(const string &u, const string &p){ ofstream f(log_path, ios::app); f << "PWD "<<u<<' '<<p<<"\n"; }
@@ -185,12 +186,23 @@ struct Store {
     }
 
     bool cmd_import(const vector<string> &tok){
-        if(tok.size()!=3) return false; if(current_priv()<3) return false; auto *cs=cur_session(); if(!cs) return false; if(cs->selected.empty()) return false; long long qty, cost; if(!parse_positive_int(tok[1], qty)) return false; if(!parse_cents(tok[2], cost)) return false; if(cost<=0) return false; Book &b = books[cs->selected]; b.stock += qty; blog_stock(cs->selected, qty); return true; }
+        if(tok.size()!=3) return false; if(current_priv()<3) return false; auto *cs=cur_session(); if(!cs) return false; if(cs->selected.empty()) return false; long long qty, cost; if(!parse_positive_int(tok[1], qty)) return false; if(!parse_cents(tok[2], cost)) return false; if(cost<=0) return false; Book &b = books[cs->selected]; b.stock += qty; blog_stock(cs->selected, qty, cost); finance.push_back(-cost); return true; }
 
     bool cmd_buy(const vector<string> &tok){
-        if(tok.size()!=3) return false; if(current_priv()<1) return false; string isbn=tok[1]; long long qty; if(!parse_positive_int(tok[2], qty)) return false; Book *b = get_book(isbn); if(!b) return false; if(b->stock < qty) return false; b->stock -= qty; blog_buy(isbn, qty); long long total = b->price_cents * qty; cout << fixed << setprecision(2) << (total/100) + (total%100)/100.0 << "\n"; return true; }
+        if(tok.size()!=3) return false; if(current_priv()<1) return false; string isbn=tok[1]; long long qty; if(!parse_positive_int(tok[2], qty)) return false; Book *b = get_book(isbn); if(!b) return false; if(b->stock < qty) return false; b->stock -= qty; blog_buy(isbn, qty, b->price_cents); long long total = b->price_cents * qty; finance.push_back(total); cout << fixed << setprecision(2) << (total/100) + (total%100)/100.0 << "\n"; return true; }
 
     bool cmd_show(const vector<string> &tok){
+        // finance branch
+        if(tok.size()>=2 && tok[1]=="finance"){
+            if(current_priv()!=7) return false;
+            if(tok.size()==2){
+                long long inc=0, exp=0; for(long long v: finance){ if(v>=0) inc+=v; else exp+=-v; }
+                cout << "+ " << fixed << setprecision(2) << (inc/100) + (inc%100)/100.0 << " - " << (exp/100) + (exp%100)/100.0 << "\n"; return true;
+            } else if(tok.size()==3){
+                long long cnt; if(!parse_positive_int(tok[2], cnt)) return false; if(cnt==0){ cout << '\n'; return true; } if((size_t)cnt>finance.size()) return false; long long inc=0, exp=0; for(size_t i=finance.size()-cnt;i<finance.size();++i){ long long v=finance[i]; if(v>=0) inc+=v; else exp+=-v; } cout << "+ " << fixed << setprecision(2) << (inc/100) + (inc%100)/100.0 << " - " << (exp/100) + (exp%100)/100.0 << "\n"; return true;
+            } else return false;
+        }
+        // book show
         if(tok.size()==1){
             vector<string> ids; ids.reserve(books.size()); for(auto &kv: books) ids.push_back(kv.first); sort(ids.begin(), ids.end());
             if(ids.empty()){ cout << '\n'; return true; }
@@ -198,11 +210,10 @@ struct Store {
         }
         if(tok.size()!=2) return false; string opt = tok[1];
         vector<string> ids; ids.reserve(books.size());
-        auto match = [&](const Book &b){ return true; };
         if(opt.rfind("-ISBN=",0)==0){ string v=opt.substr(6); if(v.empty()) return false; for(auto &kv: books) if(kv.first==v) ids.push_back(kv.first);
         } else if(opt.rfind("-name=",0)==0){ string v=opt.substr(6); if(v.size()<2||v.front()!='"'||v.back()!='"') return false; v=v.substr(1,v.size()-2); if(v.empty()||!valid_bookfield_60(v)) return false; for(auto &kv: books) if(kv.second.name==v) ids.push_back(kv.first);
         } else if(opt.rfind("-author=",0)==0){ string v=opt.substr(8); if(v.size()<2||v.front()!='"'||v.back()!='"') return false; v=v.substr(1,v.size()-2); if(v.empty()||!valid_bookfield_60(v)) return false; for(auto &kv: books) if(kv.second.author==v) ids.push_back(kv.first);
-        } else if(opt.rfind("-keyword=",0)==0){ string v=opt.substr(9); if(v.size()<2||v.front()!='"'||v.back()!='"') return false; v=v.substr(1,v.size()-2); if(v.empty()||!valid_bookfield_60(v)) return false; if(v.find('|')!=string::npos) return false; for(auto &kv: books){ vector<string> segs; split_keyword_segments(kv.second.keyword, segs); for(auto &s: segs){ if(s==v){ ids.push_back(kv.first); break; } } }
+        } else if(opt.rfind("-keyword=",0)==0){ string v=opt.substr(9); if(v.size()<2||v.front()!='"'||v.back()!='"') return false; v=v.substr(1,v.size()-2); if(v.empty()||!valid_bookfield_60(v)) return false; if(v.find('|')!=string::npos) return false; for(auto &kv: books){ vector<string> segs; if(kv.second.keyword.empty()) continue; if(!split_keyword_segments(kv.second.keyword, segs)) continue; for(auto &s: segs){ if(s==v){ ids.push_back(kv.first); break; } } }
         } else return false;
         sort(ids.begin(), ids.end());
         if(ids.empty()){ cout << '\n'; return true; }
